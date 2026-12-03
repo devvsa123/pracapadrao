@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Admin Praça Padrão</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="row" style="justify-content:space-between">
+    <div><h1>Administração — Praça Padrão</h1><p>Resultado e acompanhamento da votação</p></div>
+    <button id="logout" class="secondary hidden">Sair</button>
+  </div>
+</header>
+<main>
+  <form id="login" class="card hidden" style="max-width:420px;margin:30px auto">
+    <h2>Entrar</h2>
+    <label for="u">Usuário</label><input id="u" type="text" autocomplete="username" required>
+    <label for="p">Senha</label><input id="p" type="password" autocomplete="current-password" required>
+    <div id="lerr" class="msg err hidden"></div>
+    <button class="full" style="margin-top:12px">Entrar</button>
+  </form>
+
+  <div id="app" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div>Status: <span id="status" class="badge"></span></div>
+        <div class="row">
+          <span class="muted small" id="updated"></span>
+          <button class="secondary" id="refresh">Atualizar</button>
+        </div>
+      </div>
+      <div class="stats" style="margin-top:12px" id="stats"></div>
+    </div>
+
+    <div class="tabs" id="tabs">
+      <button data-tab="res" class="active">Resultado</button>
+      <button data-tab="faltam">Faltam votar</button>
+      <button data-tab="votaram">Já votaram</button>
+      <button data-tab="cfg">Configurações</button>
+    </div>
+
+    <section data-pane="res">
+      <div class="row" style="margin-bottom:12px"><button class="secondary" id="csv">Exportar resultado (CSV)</button></div>
+      <div id="results"></div>
+    </section>
+    <section data-pane="faltam" class="hidden"><div id="faltam"></div></section>
+    <section data-pane="votaram" class="hidden"><div class="card scroll" id="votaram"></div></section>
+    <section data-pane="cfg" class="hidden">
+      <div class="card">
+        <h2>Divisões</h2>
+        <p class="muted small">Uma divisão por linha. Os eleitores escolhem a sua divisão a partir desta lista.</p>
+        <textarea id="divs"></textarea>
+        <div id="dmsg" class="msg hidden"></div>
+        <button id="saveDivs" style="margin-top:10px">Salvar divisões</button>
+      </div>
+      <div class="card">
+        <h2>Abrir / encerrar votação</h2>
+        <button id="toggle"></button>
+      </div>
+      <div class="card">
+        <h2>Zerar votação</h2>
+        <p class="muted small">Apaga todos os votos e a lista de quem votou (as divisões são mantidas). Use para limpar testes antes da votação real.</p>
+        <button class="danger" id="reset">Zerar todos os votos</button>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+let state, timer;
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+async function api(action, body) {
+  const r = await fetch(`/api/admin?action=${action}`, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const data = await r.json().catch(() => ({ error: "Falha de comunicação." }));
+  if (r.status === 401 && action !== "login") { showLogin(); throw new Error(data.error); }
+  if (!r.ok) throw new Error(data.error || "Erro.");
+  return data;
+}
+function showLogin() { clearInterval(timer); $("#app").classList.add("hidden"); $("#logout").classList.add("hidden"); $("#login").classList.remove("hidden"); }
+function msg(el, text, ok) { el.textContent = text; el.className = "msg " + (ok ? "ok" : "err"); }
+
+$("#login").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try { await api("login", { user: $("#u").value, pass: $("#p").value }); $("#p").value = ""; $("#lerr").classList.add("hidden"); await load(true); }
+  catch (ex) { msg($("#lerr"), ex.message); }
+});
+$("#logout").addEventListener("click", async () => { await api("logout", {}); showLogin(); });
+
+async function load(first) {
+  try { state = await api("state"); } catch { return; }
+  $("#login").classList.add("hidden"); $("#app").classList.remove("hidden"); $("#logout").classList.remove("hidden");
+  render(first);
+  if (first) { clearInterval(timer); timer = setInterval(() => load(false), 15000); }
+}
+
+function render(first) {
+  const s = state, r = s.resumo;
+  $("#status").textContent = s.open ? "Votação aberta" : "Votação encerrada";
+  $("#status").className = "badge " + (s.open ? "on" : "off");
+  $("#toggle").textContent = s.open ? "Encerrar votação" : "Abrir votação";
+  $("#toggle").className = s.open ? "danger" : "";
+  $("#updated").textContent = "Atualizado " + new Date().toLocaleTimeString("pt-BR");
+  const faltamN = r.listaTotal - r.listaVotaram;
+  $("#stats").innerHTML = [
+    [r.totalVotos, "Votos registrados"],
+    [`${r.listaVotaram}/${r.listaTotal}`, "Da relação votaram"],
+    [faltamN, "Da relação faltam"],
+    [r.oficiais, "Oficiais votaram"],
+  ].map(([v, l]) => `<div class="stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("")
+  + Object.entries(r.porDivisao).sort().map(([d, n]) => `<div class="stat"><div class="v">${n}</div><div class="l">Eleitores · ${esc(d)}</div></div>`).join("");
+
+  const divs = s.allDivisions;
+  $("#results").innerHTML = s.results.map((c) => `
+    <div class="card scroll">
+      <h2>${esc(c.label)} <span class="muted small">(${c.totalVotos} votos)</span></h2>
+      <table>
+        <thead><tr><th>#</th><th>Candidato</th><th class="num">Total</th>${divs.map((d) => `<th class="num">${esc(d)}</th>`).join("")}</tr></thead>
+        <tbody>${c.candidates.map((p, i) => `
+          <tr class="${p.total && p.total === c.candidates[0].total ? "winner" : ""}">
+            <td>${i + 1}</td>
+            <td>${esc(p.posto)}${p.esp ? " - " + esc(p.esp) : ""} ${esc(p.nome)}</td>
+            <td class="num">${p.total}</td>
+            ${divs.map((d) => `<td class="num">${p.porDivisao[d] || 0}</td>`).join("")}
+          </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>`).join("");
+
+  $("#faltam").innerHTML = s.faltam.map((c) => `
+    <div class="card scroll">
+      <h2>${esc(c.label)} <span class="muted small">(${c.pessoas.length} faltando)</span></h2>
+      ${c.pessoas.length ? `<table><thead><tr><th>Posto/Grad</th><th>Esp</th><th>NIP</th><th>Nome</th></tr></thead><tbody>
+        ${c.pessoas.map((p) => `<tr><td>${esc(p.posto)}</td><td>${esc(p.esp)}</td><td>${p.nipFmt}</td><td>${esc(p.nome)}</td></tr>`).join("")}
+      </tbody></table>` : `<p class="muted">Todos já votaram.</p>`}
+    </div>`).join("")
+    + `<p class="muted small">Oficiais não constam da relação, por isso não aparecem aqui. Veja "Já votaram".</p>`;
+
+  const catLabel = Object.fromEntries(s.results.map((c) => [c.id, c.label]));
+  $("#votaram").innerHTML = s.votaram.length ? `<table>
+    <thead><tr><th>Horário</th><th>NIP</th><th>Eleitor</th><th>Grupo</th><th>Divisão</th></tr></thead>
+    <tbody>${s.votaram.map((v) => `<tr>
+      <td>${new Date(v.em).toLocaleString("pt-BR")}</td><td>${v.nipFmt}</td>
+      <td>${v.tipo === "OFICIAL" ? "<em>Oficial</em>" : esc(v.posto + " " + v.nome)}</td>
+      <td>${v.tipo === "OFICIAL" ? "Oficial" : esc(catLabel[v.cat] || "")}</td><td>${esc(v.divisao)}</td></tr>`).join("")}
+    </tbody></table>` : `<p class="muted">Ninguém votou ainda.</p>`;
+
+  if (first || document.activeElement !== $("#divs")) $("#divs").value = s.divisions.join("\n");
+}
+
+document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("active", x === b));
+  document.querySelectorAll("[data-pane]").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== b.dataset.tab));
+}));
+$("#refresh").addEventListener("click", () => load(false));
+
+$("#saveDivs").addEventListener("click", async () => {
+  try {
+    const divisions = $("#divs").value.split("\n");
+    await api("divisions", { divisions });
+    msg($("#dmsg"), "Divisões salvas.", true); await load(false);
+  } catch (ex) { msg($("#dmsg"), ex.message); }
+});
+$("#toggle").addEventListener("click", async () => {
+  if (!confirm(state.open ? "Encerrar a votação?" : "Abrir a votação?")) return;
+  try { await api("open", { open: !state.open }); await load(false); } catch (ex) { alert(ex.message); }
+});
+$("#reset").addEventListener("click", async () => {
+  const c = prompt('Isto apaga TODOS os votos. Digite ZERAR para confirmar:');
+  if (c === null) return;
+  try { await api("reset", { confirm: c }); await load(false); alert("Votação zerada."); } catch (ex) { alert(ex.message); }
+});
+
+$("#csv").addEventListener("click", () => {
+  const divs = state.allDivisions;
+  const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
+  const lines = [["Categoria", "Posição", "Posto/Grad", "Esp", "NIP", "Nome", "Total", ...divs].map(q).join(";")];
+  for (const c of state.results) c.candidates.forEach((p, i) =>
+    lines.push([c.label, i + 1, p.posto, p.esp, p.nipFmt, p.nome, p.total, ...divs.map((d) => p.porDivisao[d] || 0)].map(q).join(";")));
+  const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "resultado-praca-padrao.csv" });
+  a.click(); URL.revokeObjectURL(a.href);
+});
+
+load(true).then(() => { if ($("#app").classList.contains("hidden")) showLogin(); });
+</script>
+</body>
+</html>

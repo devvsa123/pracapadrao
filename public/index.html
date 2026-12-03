@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Votação Praça Padrão</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Votação — Praça Padrão</h1>
+  <p>Voto secreto. Cada NIP vota uma única vez.</p>
+</header>
+<main>
+  <div id="closed" class="card hidden"><h2>Votação encerrada</h2><p class="muted">A votação não está aberta no momento.</p></div>
+  <div id="noDivs" class="card hidden"><h2>Votação ainda não configurada</h2><p class="muted">O administrador ainda não cadastrou as divisões.</p></div>
+
+  <!-- Passo 1: NIP -->
+  <form id="step1" class="card hidden" autocomplete="off">
+    <h2>1. Identificação</h2>
+    <label for="nip">Informe seu NIP</label>
+    <input id="nip" class="nip" type="text" inputmode="numeric" placeholder="00.0000.00" maxlength="10" required>
+    <p class="muted small">Oficiais: informem também o NIP normalmente.</p>
+    <div id="err1" class="msg err hidden"></div>
+    <button class="full" type="submit">Continuar</button>
+  </form>
+
+  <!-- Passo 2: cédula -->
+  <form id="step2" class="hidden">
+    <div class="card">
+      <h2>2. Confirme seus dados</h2>
+      <div class="who" id="who"></div>
+      <label for="div">Sua divisão</label>
+      <select id="div" required><option value="">Selecione…</option></select>
+    </div>
+    <div id="ballot"></div>
+    <div class="card">
+      <div id="err2" class="msg err hidden"></div>
+      <div class="row">
+        <button type="button" class="secondary" id="back">Voltar</button>
+        <button type="submit" style="flex:1">Confirmar voto</button>
+      </div>
+      <p class="muted small">Após confirmar não será possível alterar o voto.</p>
+    </div>
+  </form>
+
+  <!-- Passo 3 -->
+  <div id="step3" class="card done hidden">
+    <div class="big">✅</div>
+    <h2>Voto registrado!</h2>
+    <p class="muted">Obrigado por participar.</p>
+    <button id="again" class="secondary">Novo eleitor</button>
+  </div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+let cfg, voter;
+
+function show(id) {
+  for (const s of ["#closed", "#noDivs", "#step1", "#step2", "#step3"]) $(s).classList.add("hidden");
+  $(id).classList.remove("hidden");
+  window.scrollTo(0, 0);
+}
+function err(el, text) { el.textContent = text || ""; el.classList.toggle("hidden", !text); }
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const data = await r.json().catch(() => ({ error: "Falha de comunicação." }));
+  if (!r.ok) throw new Error(data.error || "Erro.");
+  return data;
+}
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+// máscara 00.0000.00
+$("#nip").addEventListener("input", (e) => {
+  const d = e.target.value.replace(/\D/g, "").slice(0, 8);
+  e.target.value = d.length > 6 ? `${d.slice(0,2)}.${d.slice(2,6)}.${d.slice(6)}` : d.length > 2 ? `${d.slice(0,2)}.${d.slice(2)}` : d;
+});
+
+async function start() {
+  try { cfg = await api("/api/config"); } catch (e) { $("#closed p").textContent = e.message; return show("#closed"); }
+  if (!cfg.open) return show("#closed");
+  if (!cfg.divisions.length) return show("#noDivs");
+  $("#div").innerHTML = '<option value="">Selecione…</option>' + cfg.divisions.map((d) => `<option>${esc(d)}</option>`).join("");
+  $("#ballot").innerHTML = cfg.categories.map((c) => `
+    <div class="card">
+      <h2>Praça Padrão — ${esc(c.label)}</h2>
+      <div class="cands">${c.candidates.map((p) => `
+        <label class="cand"><input type="radio" name="${c.id}" value="${p.nip}" required>
+          <span><strong>${esc(p.nome)}</strong><br><span class="meta">${esc(p.posto)}${p.esp ? " - " + esc(p.esp) : ""} · NIP ${p.nipFmt}</span></span>
+        </label>`).join("")}
+      </div>
+    </div>`).join("");
+  $("#nip").value = ""; err($("#err1")); show("#step1"); $("#nip").focus();
+}
+
+$("#step1").addEventListener("submit", async (e) => {
+  e.preventDefault(); err($("#err1"));
+  const btn = e.submitter; btn.disabled = true;
+  try {
+    voter = await api("/api/check", { nip: $("#nip").value });
+    $("#who").innerHTML = voter.tipo === "OFICIAL"
+      ? `<strong>Oficial</strong><span class="muted">NIP ${voter.nipFmt}</span>`
+      : `<strong>${esc(voter.posto)}${voter.esp ? " - " + esc(voter.esp) : ""} ${esc(voter.nome)}</strong><span class="muted">NIP ${voter.nipFmt} · ${esc(voter.catLabel)}</span>`;
+    $("#step2").reset(); err($("#err2")); show("#step2");
+  } catch (ex) { err($("#err1"), ex.message); }
+  btn.disabled = false;
+});
+
+$("#back").addEventListener("click", () => { show("#step1"); });
+
+$("#step2").addEventListener("submit", async (e) => {
+  e.preventDefault(); err($("#err2"));
+  const votes = {};
+  for (const c of cfg.categories) votes[c.id] = new FormData($("#step2")).get(c.id);
+  if (!confirm("Confirmar o voto? Não será possível alterar depois.")) return;
+  const btn = e.submitter; btn.disabled = true;
+  try {
+    await api("/api/vote", { nip: voter.nip, divisao: $("#div").value, votes });
+    voter = null; $("#step2").reset(); show("#step3");
+  } catch (ex) { err($("#err2"), ex.message); }
+  btn.disabled = false;
+});
+
+$("#again").addEventListener("click", start);
+start();
+</script>
+</body>
+</html>
