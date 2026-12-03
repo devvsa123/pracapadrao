@@ -3,7 +3,7 @@
 //   POST divisions {divisions: []} | POST open {open: bool} | POST reset {confirm: "ZERAR"}
 import { CATEGORIES, ROSTER, formatNip } from "../lib/roster.js";
 import { getStore } from "../lib/store.js";
-import { send, readBody, wrap, checkCredentials, sessionCookie, clearCookie, isAdmin } from "../lib/http.js";
+import { send, readBody, wrap, checkCredentials, newToken, sessionCookie, clearCookie, isAdmin } from "../lib/http.js";
 
 function actionOf(req) {
   return new URL(req.url, "http://x").searchParams.get("action") || "";
@@ -16,7 +16,8 @@ export default wrap(async (req, res) => {
     if (req.method !== "POST") return send(res, 405, { error: "Método não permitido" });
     const { user, pass } = await readBody(req);
     if (!checkCredentials(user || "", pass || "")) return send(res, 401, { error: "Usuário ou senha inválidos." });
-    return send(res, 200, { ok: true }, { "Set-Cookie": sessionCookie() });
+    const token = newToken();
+    return send(res, 200, { ok: true, token }, { "Set-Cookie": sessionCookie(token) });
   }
   if (action === "logout") return send(res, 200, { ok: true }, { "Set-Cookie": clearCookie });
 
